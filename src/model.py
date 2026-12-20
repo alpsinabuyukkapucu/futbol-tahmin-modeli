@@ -1,16 +1,19 @@
-"""Modüler takım gücü ve maç olasılık modeli (başlangıç Elo iskeleti).
+"""Birleşik (çapraz lig) takım gücü ve maç olasılık modeli (başlangıç Elo iskeleti).
 
-Kendi eski takım gücü formülünüzü eklemek için `calculate_ratings` ve
-`predict_match` fonksiyonlarını doğrudan güncelleyebilir veya yeni bir sınıf
-ekleyebilirsiniz.
+Yerel lig maçları ile Şampiyonlar Ligi (CL), UEFA Avrupa Ligi (EL),
+Konferans Ligi (CONF) ve FIFA Dünya Kulüpler Kupası (CWC) maçları tek bir
+ortak küresel Elo havuzunda işlenir. Böylece takımların farklı ülkelerden
+rakiplerle oynadığı maçlar güç puanlarını doğrudan birbirine bağlar.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import pandas as pd
+
+from src.config import DOMESTIC_LEAGUE_CODES
 
 
 @dataclass
@@ -20,6 +23,15 @@ class EloParams:
     home_advantage: float = 65.0
     use_goal_diff: bool = True
     draw_param: float = 0.75  # Davidson beraberlik katsayısı (>0)
+    include_international: bool = True
+    comp_multipliers: dict[str, float] = field(
+        default_factory=lambda: {
+            "CL": 1.25,    # Şampiyonlar Ligi
+            "EL": 1.10,    # UEFA Avrupa Ligi
+            "CONF": 1.00,  # Konferans Ligi
+            "CWC": 1.10,   # Dünya Kulüpler Kupası (tarafsız saha)
+        }
+    )
 
 
 def _expected_score(rating_a: float, rating_b: float) -> float:
@@ -45,7 +57,6 @@ def predict_match_probabilities(
     """Davidson tabanlı 3 yollu (Ev / Beraberlik / Deplasman) olasılık tahmini."""
     adv = 0.0 if neutral_ground else home_advantage
     diff = (home_rating + adv) - away_rating
-    # 10^(diff/400) oranını taşmaya karşı sınırla
     ratio = 10.0 ** max(min(diff / 400.0, 4.0), -4.0)
     sqrt_ratio = math.sqrt(ratio)
     draw_term = draw_param * sqrt_ratio
@@ -67,12 +78,12 @@ def calculate_ratings(
     matches_df: pd.DataFrame,
     params: EloParams | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
-    """Verilen maç DataFrame'i üzerinden kronolojik Elo gücü hesaplar.
+    """Tüm seçili lig + uluslararası maçlar üzerinde kronolojik birleşik Elo hesaplar.
 
     Döndürür:
-        - ratings_df: Takım bazlı güncel güç ve istatistik tablosu
+        - ratings_df: Takım bazlı güncel küresel güç ve istatistik tablosu
         - history_df: Maç sonrası rating zaman serisi (grafik için)
-        - metrics: Basit backtest doğruluk özeti (son 20% maç üzerinde)
+        - metrics: İleriye dönük doğruluk testi (son %20 maç üzerinde)
     """
     if params is None:
         params = EloParams()
@@ -80,10 +91,15 @@ def calculate_ratings(
     if matches_df.empty:
         return pd.DataFrame(), pd.DataFrame(), {}
 
-    df = matches_df.sort_values(["match_date"]).reset_index(drop=True)
+    df = matches_df.copy()
+    if not params.include_international:
+        df = df[df["league_code"].isin(DOMESTIC_LEAGUE_CODES)]
 
-    ratings: dict[tuple[str, str], float] = {}
-    stats: dict[tuple[str, str], dict] = {}
+    df = df.sort_values(["match_date"]).reset_index(drop=True)
+
+    # Küresel Elo puanları (tek kimlik: team_name)
+    ratings: dict[str, float] = {}
+    stats: dict[str, dict] = {}
     history_rows: list[dict] = []
 
     n_total = len(df)
@@ -94,26 +110,26 @@ def calculate_ratings(
     bt_logloss_sum = 0.0
 
     for idx, row in enumerate(df.itertuples(index=False)):
-        lg = row.league_code
+        comp = row.league_code
+        is_intl = comp not in DOMESTIC_LEAGUE_CODES
         home = row.home_team
         away = row.away_team
         hg = int(row.home_goals)
         ag = int(row.away_goals)
 
-        hk = (lg, home)
-        ak = (lg, away)
+        rh = ratings.get(home, params.base_rating)
+        ra = ratings.get(away, params.base_rating)
 
-        rh = ratings.get(hk, params.base_rating)
-        ra = ratings.get(ak, params.base_rating)
-
-        for key, team_name in ((hk, home), (ak, away)):
-            if key not in stats:
-                stats[key] = {
+        for team_name in (home, away):
+            if team_name not in stats:
+                stats[team_name] = {
                     "team_name": team_name,
-                    "league_code": lg,
-                    "country": row.country,
-                    "league_name": row.league_name,
+                    "league_code": comp if not is_intl else "INTL",
+                    "country": row.country if not is_intl else "Diğer",
+                    "league_name": row.league_name if not is_intl else "Uluslararası",
+                    "is_domestic": not is_intl,
                     "matches_played": 0,
+                    "intl_matches": 0,
                     "wins": 0,
                     "draws": 0,
                     "losses": 0,
@@ -122,11 +138,21 @@ def calculate_ratings(
                     "recent_form": [],
                     "last_match_date": "",
                 }
+            elif not is_intl and not stats[team_name]["is_domestic"]:
+                # İlk kez yerel lig maçında görülen takımın ana ligini güncelle
+                stats[team_name]["league_code"] = comp
+                stats[team_name]["country"] = row.country
+                stats[team_name]["league_name"] = row.league_name
+                stats[team_name]["is_domestic"] = True
+
+        # Dünya Kulüpler Kupası tarafsız saha kabul edilir
+        eff_home_adv = 0.0 if comp == "CWC" else params.home_advantage
+        comp_mult = params.comp_multipliers.get(comp, 1.0) if is_intl else 1.0
 
         # Son %20 maç üzerinde ileriye dönük tahmin testi (sızıntısız)
         if idx >= backtest_start:
             probs = predict_match_probabilities(
-                rh, ra, home_advantage=params.home_advantage, draw_param=params.draw_param
+                rh, ra, home_advantage=eff_home_adv, draw_param=params.draw_param
             )
             actual = "H" if hg > ag else ("A" if ag > hg else "D")
             pred_label = max(
@@ -150,50 +176,54 @@ def calculate_ratings(
             bt_logloss_sum += -math.log(p_actual)
             bt_total += 1
 
-        # Gerçekleşen skor değeri
+        # Gerçekleşen skor değeri (1 = Galibiyet, 0.5 = Beraberlik, 0 = Mağlubiyet)
         if hg > ag:
             sh, sa = 1.0, 0.0
             fh, fa = "G", "M"
-            stats[hk]["wins"] += 1
-            stats[ak]["losses"] += 1
+            stats[home]["wins"] += 1
+            stats[away]["losses"] += 1
         elif hg < ag:
             sh, sa = 0.0, 1.0
             fh, fa = "M", "G"
-            stats[hk]["losses"] += 1
-            stats[ak]["wins"] += 1
+            stats[home]["losses"] += 1
+            stats[away]["wins"] += 1
         else:
             sh, sa = 0.5, 0.5
             fh, fa = "B", "B"
-            stats[hk]["draws"] += 1
-            stats[ak]["draws"] += 1
+            stats[home]["draws"] += 1
+            stats[away]["draws"] += 1
 
-        eh = _expected_score(rh + params.home_advantage, ra)
+        eh = _expected_score(rh + eff_home_adv, ra)
         ea = 1.0 - eh
-        mult = _goal_diff_factor(hg - ag) if params.use_goal_diff else 1.0
-        delta_h = params.k_factor * mult * (sh - eh)
-        delta_a = params.k_factor * mult * (sa - ea)
+        gd_mult = _goal_diff_factor(hg - ag) if params.use_goal_diff else 1.0
+        effective_k = params.k_factor * comp_mult * gd_mult
 
-        new_rh = rh + delta_h
-        new_ra = ra + delta_a
-        ratings[hk] = new_rh
-        ratings[ak] = new_ra
+        new_rh = rh + effective_k * (sh - eh)
+        new_ra = ra + effective_k * (sa - ea)
+        ratings[home] = new_rh
+        ratings[away] = new_ra
 
-        stats[hk]["matches_played"] += 1
-        stats[hk]["goals_for"] += hg
-        stats[hk]["goals_against"] += ag
-        stats[hk]["recent_form"].append(fh)
-        stats[hk]["last_match_date"] = row.match_date
+        stats[home]["matches_played"] += 1
+        stats[home]["goals_for"] += hg
+        stats[home]["goals_against"] += ag
+        stats[home]["recent_form"].append(fh)
+        stats[home]["last_match_date"] = row.match_date
+        if is_intl:
+            stats[home]["intl_matches"] += 1
 
-        stats[ak]["matches_played"] += 1
-        stats[ak]["goals_for"] += ag
-        stats[ak]["goals_against"] += hg
-        stats[ak]["recent_form"].append(fa)
-        stats[ak]["last_match_date"] = row.match_date
+        stats[away]["matches_played"] += 1
+        stats[away]["goals_for"] += ag
+        stats[away]["goals_against"] += hg
+        stats[away]["recent_form"].append(fa)
+        stats[away]["last_match_date"] = row.match_date
+        if is_intl:
+            stats[away]["intl_matches"] += 1
 
         history_rows.append(
             {
                 "match_date": row.match_date,
-                "league_code": lg,
+                "league_code": stats[home]["league_code"],
+                "competition": comp,
                 "team_name": home,
                 "rating": new_rh,
             }
@@ -201,22 +231,24 @@ def calculate_ratings(
         history_rows.append(
             {
                 "match_date": row.match_date,
-                "league_code": lg,
+                "league_code": stats[away]["league_code"],
+                "competition": comp,
                 "team_name": away,
                 "rating": new_ra,
             }
         )
 
     rating_records = []
-    for key, st in stats.items():
+    for team_name, st in stats.items():
         rating_records.append(
             {
                 "team_name": st["team_name"],
                 "league_code": st["league_code"],
                 "country": st["country"],
                 "league_name": st["league_name"],
-                "rating": round(ratings[key], 1),
+                "rating": round(ratings[team_name], 1),
                 "matches_played": st["matches_played"],
+                "intl_matches": st["intl_matches"],
                 "wins": st["wins"],
                 "draws": st["draws"],
                 "losses": st["losses"],

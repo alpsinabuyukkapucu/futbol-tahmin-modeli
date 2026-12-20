@@ -7,7 +7,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from src.config import DB_PATH
+from src.config import DB_PATH, INTERNATIONAL_CODES
 from src.database import get_db_summary, init_db, load_matches_df
 from src.model import EloParams, calculate_ratings, predict_match_probabilities
 
@@ -19,15 +19,16 @@ st.set_page_config(
 
 st.title("⚽ Futbol Tahmin Modeli & Takım Gücü Simülatörü")
 st.caption(
-    "2010'dan günümüze UEFA ilk 15 lig maç verileri üzerinde başlangıç Elo modeli. "
-    "Kendi özel takım gücü formülünüzü `src/model.py` içine entegre edebiliriz."
+    "2010'dan Aralık 2026'ya kadar UEFA ilk 15 lig + Şampiyonlar Ligi, Avrupa Ligi, Konferans Ligi "
+    "ve Dünya Kulüpler Kupası maçları üzerinde birleşik (çapraz lig) Elo modeli. "
+    "En az 1 uluslararası maça çıkan tüm kulüpler dahildir."
 )
 
 if not DB_PATH.exists():
     init_db()
     st.warning(
         "Veritabanında henüz maç verisi yok. Terminalde şu komutu çalıştırarak verileri indirebilirsiniz:\n\n"
-        "```powershell\npython -m src.fetch_data\n```"
+        "```powershell\npython -m src.fetch_data\npython -m src.fetch_international\n```"
     )
     st.stop()
 
@@ -37,14 +38,28 @@ def cached_load_matches() -> pd.DataFrame:
     return load_matches_df()
 
 
-@st.cache_data(show_spinner="Takım güçleri hesaplanıyor...")
-def cached_ratings(k_factor: float, home_adv: float, use_gd: bool, draw_param: float):
+@st.cache_data(show_spinner="Birleşik takım güçleri hesaplanıyor...")
+def cached_ratings(
+    k_factor: float,
+    home_adv: float,
+    use_gd: bool,
+    draw_param: float,
+    include_intl: bool,
+    cl_mult: float,
+):
     matches = cached_load_matches()
     params = EloParams(
         k_factor=k_factor,
         home_advantage=home_adv,
         use_goal_diff=use_gd,
         draw_param=draw_param,
+        include_international=include_intl,
+        comp_multipliers={
+            "CL": cl_mult,
+            "EL": max(1.0, round(cl_mult - 0.15, 2)),
+            "CONF": 1.0,
+            "CWC": max(1.0, round(cl_mult - 0.15, 2)),
+        },
     )
     return calculate_ratings(matches, params)
 
@@ -58,17 +73,36 @@ if matches_df.empty:
 
 # Yan panel: Model parametreleri
 st.sidebar.header("⚙️ Model Ayarları")
+include_intl = st.sidebar.checkbox(
+    "Avrupa & Dünya kupalarını dahil et",
+    value=True,
+    help="UCL, UEL, Konferans Ligi ve Dünya Kulüpler Kupası maçları ligler arası güç puanı aktarır.",
+)
 k_factor = st.sidebar.slider("K Katsayısı (güncelleme hızı)", 5, 50, 20, step=1)
+cl_mult = st.sidebar.slider(
+    "Şampiyonlar Ligi K Çarpanı",
+    1.0,
+    2.0,
+    1.25,
+    step=0.05,
+    disabled=not include_intl,
+)
 home_adv = st.sidebar.slider("Ev Sahibi Avantajı (puan)", 0, 150, 65, step=5)
 draw_param = st.sidebar.slider("Beraberlik Katsayısı", 0.3, 1.4, 0.75, step=0.05)
 use_gd = st.sidebar.checkbox("Gol farkı çarpanını kullan", value=True)
 
-ratings_df, history_df, metrics = cached_ratings(k_factor, home_adv, use_gd, draw_param)
+ratings_df, history_df, metrics = cached_ratings(
+    k_factor, home_adv, use_gd, draw_param, include_intl, cl_mult
+)
 
-# Üst özet metrikleri
+intl_count = int(matches_df["league_code"].isin(INTERNATIONAL_CODES).sum())
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Toplam Maç", f"{len(matches_df):,}")
-c2.metric("Lig Sayısı", f"{matches_df['league_code'].nunique()}")
+c1.metric(
+    "Toplam Maç",
+    f"{len(matches_df):,}",
+    f"+{intl_count:,} uluslararası" if include_intl else "Sadece yerel ligler",
+)
+c2.metric("Aktif Lig / Turnuva", f"{matches_df['league_code'].nunique()}")
 c3.metric("Takım Sayısı", f"{len(ratings_df):,}")
 if metrics:
     c4.metric(
@@ -81,19 +115,25 @@ tab_sim, tab_rank, tab_hist, tab_db = st.tabs(
     ["🎯 Maç Simülatörü", "📊 Takım Güçleri", "📈 Güç Gelişimi", "🗄️ Veritabanı"]
 )
 
+# Lig seçenekleri (Diğer/Uluslararası grubu en sona konur)
+league_options = (
+    ratings_df[["league_code", "country", "league_name"]]
+    .drop_duplicates()
+    .assign(_sort=lambda d: d["league_code"].eq("INTL").astype(int))
+    .sort_values(["_sort", "country"])
+)
+league_labels = {
+    row.league_code: (
+        "Diğer (Avrupa / Dünya Kupaları)"
+        if row.league_code == "INTL"
+        else f"{row.country} — {row.league_name} ({row.league_code})"
+    )
+    for row in league_options.itertuples(index=False)
+}
+
 # 1) Maç Simülatörü
 with tab_sim:
     st.subheader("Maç Olasılığı ve Senaryo Simülasyonu")
-    league_options = (
-        ratings_df[["league_code", "country", "league_name"]]
-        .drop_duplicates()
-        .sort_values("country")
-    )
-    league_labels = {
-        row.league_code: f"{row.country} — {row.league_name} ({row.league_code})"
-        for row in league_options.itertuples(index=False)
-    }
-
     col_h, col_a = st.columns(2)
     with col_h:
         home_league = st.selectbox(
@@ -128,10 +168,14 @@ with tab_sim:
 
     neutral = st.checkbox("Tarafsız saha (ev sahibi avantajı yok)", value=False)
 
-    if home_league != away_league:
-        st.info(
-            "Not: Farklı liglerden iki takım karşılaştırılıyor. Her ligin Elo puanı kendi içinde "
-            "hesaplandığı için uluslararası lig güç katsayısını ileride modelinize ekleyebiliriz."
+    if home_league != away_league and include_intl:
+        st.success(
+            "Takım güçleri Şampiyonlar Ligi, Avrupa Ligi, Konferans Ligi ve Dünya Kulüpler Kupası "
+            "maçları üzerinden **tek bir küresel havuzda** birbirine bağlıdır."
+        )
+    elif home_league != away_league and not include_intl:
+        st.warning(
+            "Uluslararası kupalar şu an kapalı olduğu için farklı lig takımları birbirinden bağımsız puanlanır."
         )
 
     h_row = ratings_df[
@@ -182,17 +226,34 @@ with tab_sim:
 
 # 2) Takım Güçleri
 with tab_rank:
-    st.subheader("Takım Güç Sıralaması")
+    st.subheader("Küresel Takım Güç Sıralaması")
     filter_choice = st.selectbox(
         "Lig Filtresi",
-        options=["ALL"] + list(league_labels.keys()),
-        format_func=lambda c: "Tüm Ligler" if c == "ALL" else league_labels[c],
+        options=["ALL", "ALL_DOMESTIC", "INTL_ONLY"] + list(league_labels.keys()),
+        format_func=lambda c: (
+            "Tüm Takımlar (Avrupa / Dünya Kupaları Dahil)"
+            if c == "ALL"
+            else (
+                "Sadece Takip Edilen Ligler (UEFA İlk 15 + Yedekler)"
+                if c == "ALL_DOMESTIC"
+                else (
+                    "Sadece Ligi Olmayanlar (Avrupa / Dünya ≥1 Maç)"
+                    if c == "INTL_ONLY"
+                    else league_labels[c]
+                )
+            )
+        ),
     )
-    only_active = st.checkbox("Sadece son 1 yılda maçı olan takımlar", value=True)
+    only_active = st.checkbox("Sadece son 1 yılda maçı olan takımlar", value=False)
 
     view = ratings_df.copy()
-    if filter_choice != "ALL":
+    if filter_choice == "ALL_DOMESTIC":
+        view = view[view["league_code"] != "INTL"]
+    elif filter_choice == "INTL_ONLY":
+        view = view[view["league_code"] == "INTL"]
+    elif filter_choice != "ALL":
         view = view[view["league_code"] == filter_choice]
+
     if only_active and not view.empty:
         max_date = pd.to_datetime(view["last_match_date"]).max()
         cutoff = (max_date - pd.Timedelta(days=365)).strftime("%Y-%m-%d")
@@ -208,6 +269,7 @@ with tab_rank:
                 "team_name",
                 "rating",
                 "matches_played",
+                "intl_matches",
                 "wins",
                 "draws",
                 "losses",
@@ -222,6 +284,7 @@ with tab_rank:
                 "team_name": "Takım",
                 "rating": "Güç (Elo)",
                 "matches_played": "O",
+                "intl_matches": "Avr/Dün",
                 "wins": "G",
                 "draws": "B",
                 "losses": "M",
@@ -244,12 +307,12 @@ with tab_hist:
         index=list(league_labels.keys()).index("T1") if "T1" in league_labels else 0,
         key="hist_league",
     )
-    available_teams = sorted(
-        ratings_df.loc[ratings_df["league_code"] == hist_league, "team_name"].tolist()
+    available_teams = (
+        ratings_df.loc[ratings_df["league_code"] == hist_league]
+        .sort_values("rating", ascending=False)["team_name"]
+        .tolist()
     )
-    default_sel = ratings_df.loc[
-        ratings_df["league_code"] == hist_league, "team_name"
-    ].head(3).tolist()
+    default_sel = available_teams[:3]
     selected_teams = st.multiselect(
         "Karşılaştırılacak Takımlar",
         options=available_teams,
@@ -272,7 +335,7 @@ with tab_hist:
 
 # 4) Veritabanı
 with tab_db:
-    st.subheader("Lig Bazlı Veritabanı Özeti")
+    st.subheader("Lig ve Uluslararası Turnuva Özeti")
     st.dataframe(get_db_summary(), width="stretch", hide_index=True)
 
     if metrics:

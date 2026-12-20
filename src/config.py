@@ -39,5 +39,41 @@ EXTRA_EUROPEAN_LEAGUES = [
     {"code": "SC0", "country": "İskoçya",     "name": "Premiership",          "uefa_rank": 18, "source_type": "season_csv"},
 ]
 
-ALL_LEAGUES = UEFA_TOP_15_LEAGUES + EXTRA_EUROPEAN_LEAGUES
+# Uluslararası kulüp turnuvaları (çapraz lig takım gücü etkileşimi için)
+INTERNATIONAL_COMPETITIONS = [
+    {"code": "CL",   "country": "UEFA", "name": "Şampiyonlar Ligi",      "uefa_rank": 101, "source_type": "openfootball"},
+    {"code": "EL",   "country": "UEFA", "name": "UEFA Avrupa Ligi",      "uefa_rank": 102, "source_type": "openfootball"},
+    {"code": "CONF", "country": "UEFA", "name": "Konferans Ligi",        "uefa_rank": 103, "source_type": "openfootball"},
+    {"code": "CWC",  "country": "FIFA", "name": "Dünya Kulüpler Kupası", "uefa_rank": 104, "source_type": "openfootball"},
+]
+
+ALL_LEAGUES = UEFA_TOP_15_LEAGUES + EXTRA_EUROPEAN_LEAGUES + INTERNATIONAL_COMPETITIONS
 LEAGUE_BY_CODE = {lg["code"]: lg for lg in ALL_LEAGUES}
+
+# openfootball 3 harfli ülke kodları -> yerel lig kodu eşleşmesi
+COUNTRY_TO_LEAGUE_CODE = {
+    "ENG": "E0",
+    "ITA": "I1",
+    "ESP": "SP1",
+    "GER": "D1",
+    "FRA": "F1",
+    "POR": "P1",
+    "BEL": "B1",
+    "NED": "N1",
+    "TUR": "T1",
+    "GRE": "G1",
+    "CZE": "CZE",
+    "DEN": "DNK",
+    "DNK": "DNK",
+    "POL": "POL",
+    "NOR": "NOR",
+    "ISR": "ISR",
+    "SUI": "SWZ",
+    "SWZ": "SWZ",
+    "AUT": "AUT",
+    "SCO": "SC0",
+}
+
+DOMESTIC_LEAGUE_CODES = {lg["code"] for lg in UEFA_TOP_15_LEAGUES + EXTRA_EUROPEAN_LEAGUES}
+INTERNATIONAL_CODES = {lg["code"] for lg in INTERNATIONAL_COMPETITIONS}
+

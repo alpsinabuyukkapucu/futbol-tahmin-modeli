@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Veritabanı ve indirilen ham veriler
+data/raw/
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+data/*.csv
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Ortam değişkenleri / gizli anahtarlar
+.env
+.streamlit/secrets.toml

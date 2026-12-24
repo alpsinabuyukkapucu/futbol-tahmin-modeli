@@ -1,4 +1,4 @@
-# Futbol Tahmin Modeli — Maç Gecesi Neon (Streamlit 1.68 Tema Yapılandırması)
+# Futbol Tahmin Modeli — Maç Gecesi Neon · Sert Dikdörtgen & Yumuşak Köşe Teması
 
 [theme]
 base = "dark"
@@ -14,8 +14,8 @@ dataframeHeaderTextColor = "#CBD5E1"
 codeBackgroundColor = "#0C101A"
 codeTextColor = "#4ADE80"
 font = "sans-serif"
-baseRadius = "0.65rem"
-buttonRadius = "0.55rem"
+baseRadius = "0.35rem"
+buttonRadius = "0.3rem"
 showWidgetBorder = true
 showSidebarBorder = true
 chartCategoricalColors = [

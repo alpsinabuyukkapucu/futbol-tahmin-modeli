@@ -397,8 +397,8 @@ LEAGUE_RULES: dict[str, LeagueRule] = {
     ),
     "CL": LeagueRule(
         code="CL",
-        title="UEFA Şampiyonlar Ligi — Lig Aşaması",
-        format_note="36 takım · İlk 8 doğrudan Son 16, 9–24 arası play-off turu, 25–36 arası Avrupa'dan elenir.",
+        title="UEFA Şampiyonlar Ligi — Güncel Format (Lig + Eleme)",
+        format_note="36 takım, 8 maçlık lig aşaması · İlk 8 doğrudan Son 16, 9–24 çift maçlı play-off, 25–36 elenir. Sabit tenis tipi eleme ağacı (Son 16 → Çeyrek → Yarı Final → Tek Maç Final).",
         zones=[
             ZoneDef("top8", "İlk 8 (Son 16)", 1, 8, _C_UCL),
             ZoneDef("playoff", "Play-off (9–24)", 9, 24, _C_UEL),
@@ -406,8 +406,6 @@ LEAGUE_RULES: dict[str, LeagueRule] = {
         ],
         thresholds=[
             ThresholdDef("champ", "Lider (1)", 1, 1),
-            ThresholdDef("top2", "Top 2", 1, 2),
-            ThresholdDef("top4", "Top 4", 1, 4),
             ThresholdDef("top8", "İlk 8 (Son 16)", 1, 8),
             ThresholdDef("playoff", "Play-off (9–24)", 9, 24),
             ThresholdDef("elim", "Elendi (25–36)", 25, -1),
@@ -416,8 +414,8 @@ LEAGUE_RULES: dict[str, LeagueRule] = {
     ),
     "EL": LeagueRule(
         code="EL",
-        title="UEFA Avrupa Ligi — Lig Aşaması",
-        format_note="36 takım · İlk 8 doğrudan Son 16, 9–24 arası play-off turu, 25–36 arası Avrupa'dan elenir.",
+        title="UEFA Avrupa Ligi — Güncel Format (Lig + Eleme)",
+        format_note="36 takım, 8 maçlık lig aşaması · İlk 8 doğrudan Son 16, 9–24 çift maçlı play-off, 25–36 elenir. Sabit tenis tipi eleme ağacı (Son 16 → Çeyrek → Yarı Final → Tek Maç Final).",
         zones=[
             ZoneDef("top8", "İlk 8 (Son 16)", 1, 8, _C_UCL),
             ZoneDef("playoff", "Play-off (9–24)", 9, 24, _C_UEL),
@@ -425,8 +423,23 @@ LEAGUE_RULES: dict[str, LeagueRule] = {
         ],
         thresholds=[
             ThresholdDef("champ", "Lider (1)", 1, 1),
-            ThresholdDef("top2", "Top 2", 1, 2),
-            ThresholdDef("top4", "Top 4", 1, 4),
+            ThresholdDef("top8", "İlk 8 (Son 16)", 1, 8),
+            ThresholdDef("playoff", "Play-off (9–24)", 9, 24),
+            ThresholdDef("elim", "Elendi (25–36)", 25, -1),
+        ],
+        is_knockout_league_phase=True,
+    ),
+    "CONF": LeagueRule(
+        code="CONF",
+        title="UEFA Konferans Ligi — Güncel Format (Lig + Eleme)",
+        format_note="36 takım, 6 maçlık lig aşaması · İlk 8 doğrudan Son 16, 9–24 çift maçlı play-off, 25–36 elenir. Sabit tenis tipi eleme ağacı (Son 16 → Çeyrek → Yarı Final → Tek Maç Final).",
+        zones=[
+            ZoneDef("top8", "İlk 8 (Son 16)", 1, 8, _C_UCL),
+            ZoneDef("playoff", "Play-off (9–24)", 9, 24, _C_UEL),
+            ZoneDef("elim", "Elendi (25–36)", 25, -1, _C_REL),
+        ],
+        thresholds=[
+            ThresholdDef("champ", "Lider (1)", 1, 1),
             ThresholdDef("top8", "İlk 8 (Son 16)", 1, 8),
             ThresholdDef("playoff", "Play-off (9–24)", 9, 24),
             ThresholdDef("elim", "Elendi (25–36)", 25, -1),
@@ -459,6 +472,192 @@ def get_league_rule(league_code: str) -> LeagueRule:
 def get_supported_sim_leagues() -> list[str]:
     """Simülasyon destekleyen lig ve UEFA turnuva kodlarını öncelik sırasıyla döndürür."""
     return list(LEAGUE_RULES.keys())
+
+
+def _win_prob_two_leg_vec(
+    r_a: np.ndarray,
+    r_b: np.ndarray,
+    home_adv_second_leg: float = 0.0,
+) -> np.ndarray:
+    """Çift maçlı eleme serisinde A takımının tur atlama olasılığı (vektörleştirilmiş).
+
+    İki maç boyunca ev sahibi avantajı büyük ölçüde dengelenir; rövanşı evinde oynayan
+    seri başı takıma (A) uzatma/atmosfer için hafif bir ek avantaj tanınır ve iki maçlık
+    seri varyansı tek maça göre daha düşük (ölçek 320) modellenir.
+    """
+    diff = (r_a - r_b) + home_adv_second_leg
+    diff = np.clip(diff, -1600.0, 1600.0)
+    return 1.0 / (1.0 + np.power(10.0, -diff / 320.0))
+
+
+def _win_prob_single_neutral_vec(
+    r_a: np.ndarray,
+    r_b: np.ndarray,
+    draw_param: float = 0.75,
+) -> np.ndarray:
+    """Tek maçlı tarafsız saha Final maçında A'nın şampiyonluk olasılığı (beraberlik → %50/%50 penaltı)."""
+    diff = np.clip((r_a - r_b) / 400.0, -4.0, 4.0)
+    ratio = np.power(10.0, diff)
+    # Davidson modelinde p_a + 0.5 * p_d = (ratio + 0.5*d*sqrt(ratio)) / (ratio + 1 + d*sqrt(ratio))
+    # Bu değer simetrik ve Elo puanına doğal bağlıdır.
+    sqrt_r = np.sqrt(ratio)
+    draw_term = draw_param * sqrt_r
+    return (ratio + 0.5 * draw_term) / (ratio + 1.0 + draw_term)
+
+
+def _sim_two_leg_tie(
+    a_idx: np.ndarray,
+    b_idx: np.ndarray,
+    ratings: np.ndarray,
+    rng: np.random.Generator,
+    home_adv_second_leg: float = 12.0,
+) -> np.ndarray:
+    """a_idx (seri başı, rövanş evinde) ile b_idx arasındaki çift maçlı eleme galibini döndürür."""
+    p_a = _win_prob_two_leg_vec(ratings[a_idx], ratings[b_idx], home_adv_second_leg=home_adv_second_leg)
+    return np.where(rng.random(len(a_idx)) < p_a, a_idx, b_idx)
+
+
+def _sim_pair_draw_swap(
+    x: np.ndarray,
+    y: np.ndarray,
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, np.ndarray]:
+    """UEFA kura çiftindeki iki takımı simülasyon bazlı %50/%50 rastgele dağıtır."""
+    swap = rng.random(len(x)) < 0.5
+    return np.where(swap, y, x), np.where(swap, x, y)
+
+
+def _simulate_uefa_knockout(
+    order: np.ndarray,
+    ratings: np.ndarray,
+    n_teams: int,
+    rng: np.random.Generator,
+    home_advantage: float = 65.0,
+    draw_param: float = 0.75,
+) -> dict[str, np.ndarray]:
+    """2024/25+ resmi UEFA İsviçre sonrası sabit (tenis tipi) eleme ağacını simüle eder.
+
+    Resmi Eşleşme Yapısı:
+    - Play-off (çift maç, seri başı 9–16 rövanşı evinde):
+        * (9/10)  vs (23/24)  -> Son 16'da (7/8) ile eşleşir
+        * (11/12) vs (21/22)  -> Son 16'da (5/6) ile eşleşir
+        * (13/14) vs (19/20)  -> Son 16'da (3/4) ile eşleşir
+        * (15/16) vs (17/18)  -> Son 16'da (1/2) ile eşleşir
+    - Sol / Sağ taraf:
+        * Sol: (1/2 vs PO15-18) vs (7/8 vs PO9-10/23-24)  |  (5/6 vs PO11-12/21-22) vs (3/4 vs PO13-14/19-20)
+        * Sağ: aynı yapıların diğer eşleri (1 ve 2 finale kadar karşılaşmaz!)
+    - Çeyrek Final ve Yarı Final: çift maç (daha yüksek lig sıralı takım rövanşı evinde)
+    - Final: tek maç, tarafsız saha (+ beraberlikte penaltı)
+
+    Döndürür: her takım için 0..100 yüzde olasılık dizileri sözlüğü.
+    """
+    n_sims = order.shape[0]
+    row_arange = np.arange(n_sims)
+
+    r16_cnt = np.zeros(n_teams, dtype=np.float64)
+    qf_cnt = np.zeros(n_teams, dtype=np.float64)
+    sf_cnt = np.zeros(n_teams, dtype=np.float64)
+    fin_cnt = np.zeros(n_teams, dtype=np.float64)
+    ch_cnt = np.zeros(n_teams, dtype=np.float64)
+
+    # Eğer takım sayısı 24'ten azsa eleme simülasyonu atlanır
+    if n_teams < 24:
+        return {}
+
+    # 1) İlk 8 doğrudan Son 16'da (seri başı kura çiftleri: 1&2, 3&4, 5&6, 7&8)
+    s1, s2 = _sim_pair_draw_swap(order[:, 0], order[:, 1], rng)
+    s3, s4 = _sim_pair_draw_swap(order[:, 2], order[:, 3], rng)
+    s5, s6 = _sim_pair_draw_swap(order[:, 4], order[:, 5], rng)
+    s7, s8 = _sim_pair_draw_swap(order[:, 6], order[:, 7], rng)
+
+    # 2) Play-off kura çiftleri (9/10 vs 23/24, 11/12 vs 21/22, 13/14 vs 19/20, 15/16 vs 17/18)
+    p9, p10 = _sim_pair_draw_swap(order[:, 8], order[:, 9], rng)
+    p23, p24 = _sim_pair_draw_swap(order[:, 22], order[:, 23], rng)
+    p11, p12 = _sim_pair_draw_swap(order[:, 10], order[:, 11], rng)
+    p21, p22 = _sim_pair_draw_swap(order[:, 20], order[:, 21], rng)
+    p13, p14 = _sim_pair_draw_swap(order[:, 12], order[:, 13], rng)
+    p19, p20 = _sim_pair_draw_swap(order[:, 18], order[:, 19], rng)
+    p15, p16 = _sim_pair_draw_swap(order[:, 14], order[:, 15], rng)
+    p17, p18 = _sim_pair_draw_swap(order[:, 16], order[:, 17], rng)
+
+    # Hafif rövanş ev sahibi avantajı (~%18-20 of single-leg home advantage)
+    leg2_adv = home_advantage * 0.18
+
+    # Play-off kazananları (sol = _a, sağ = _b)
+    po_1516_a = _sim_two_leg_tie(p15, p18, ratings, rng, home_adv_second_leg=leg2_adv)
+    po_1516_b = _sim_two_leg_tie(p16, p17, ratings, rng, home_adv_second_leg=leg2_adv)
+
+    po_1314_a = _sim_two_leg_tie(p13, p20, ratings, rng, home_adv_second_leg=leg2_adv)
+    po_1314_b = _sim_two_leg_tie(p14, p19, ratings, rng, home_adv_second_leg=leg2_adv)
+
+    po_1112_a = _sim_two_leg_tie(p11, p22, ratings, rng, home_adv_second_leg=leg2_adv)
+    po_1112_b = _sim_two_leg_tie(p12, p21, ratings, rng, home_adv_second_leg=leg2_adv)
+
+    po_910_a = _sim_two_leg_tie(p9, p24, ratings, rng, home_adv_second_leg=leg2_adv)
+    po_910_b = _sim_two_leg_tie(p10, p23, ratings, rng, home_adv_second_leg=leg2_adv)
+
+    # Son 16 katılımcılarını say (İlk 8 + 8 play-off galibi)
+    r16_participants = [
+        s1, s2, s3, s4, s5, s6, s7, s8,
+        po_1516_a, po_1516_b, po_1314_a, po_1314_b,
+        po_1112_a, po_1112_b, po_910_a, po_910_b,
+    ]
+    for arr in r16_participants:
+        np.add.at(r16_cnt, arr, 1.0)
+
+    # 3) Son 16 maçları (seri başı ilk 8 rövanşı evinde oynar)
+    l1 = _sim_two_leg_tie(s1, po_1516_a, ratings, rng, home_adv_second_leg=leg2_adv)
+    l2 = _sim_two_leg_tie(s7, po_910_a, ratings, rng, home_adv_second_leg=leg2_adv)
+    l3 = _sim_two_leg_tie(s5, po_1112_a, ratings, rng, home_adv_second_leg=leg2_adv)
+    l4 = _sim_two_leg_tie(s3, po_1314_a, ratings, rng, home_adv_second_leg=leg2_adv)
+
+    r1 = _sim_two_leg_tie(s2, po_1516_b, ratings, rng, home_adv_second_leg=leg2_adv)
+    r2 = _sim_two_leg_tie(s8, po_910_b, ratings, rng, home_adv_second_leg=leg2_adv)
+    r3 = _sim_two_leg_tie(s6, po_1112_b, ratings, rng, home_adv_second_leg=leg2_adv)
+    r4 = _sim_two_leg_tie(s4, po_1314_b, ratings, rng, home_adv_second_leg=leg2_adv)
+
+    for arr in (l1, l2, l3, l4, r1, r2, r3, r4):
+        np.add.at(qf_cnt, arr, 1.0)
+
+    # Takımların lig aşaması sırası (QF/SF rövanş ev sahibi önceliği için)
+    lg_ranks = np.empty_like(order)
+    lg_ranks[row_arange[:, None], order] = np.arange(1, n_teams + 1)[None, :]
+
+    def _higher_seed_tie(t_x: np.ndarray, t_y: np.ndarray) -> np.ndarray:
+        x_better = lg_ranks[row_arange, t_x] < lg_ranks[row_arange, t_y]
+        a_hi = np.where(x_better, t_x, t_y)
+        b_lo = np.where(x_better, t_y, t_x)
+        return _sim_two_leg_tie(a_hi, b_lo, ratings, rng, home_adv_second_leg=leg2_adv)
+
+    # 4) Çeyrek Final (çift maç)
+    l_qf1 = _higher_seed_tie(l1, l2)
+    l_qf2 = _higher_seed_tie(l3, l4)
+    r_qf1 = _higher_seed_tie(r1, r2)
+    r_qf2 = _higher_seed_tie(r3, r4)
+
+    for arr in (l_qf1, l_qf2, r_qf1, r_qf2):
+        np.add.at(sf_cnt, arr, 1.0)
+
+    # 5) Yarı Final (çift maç)
+    fin_l = _higher_seed_tie(l_qf1, l_qf2)
+    fin_r = _higher_seed_tie(r_qf1, r_qf2)
+
+    for arr in (fin_l, fin_r):
+        np.add.at(fin_cnt, arr, 1.0)
+
+    # 6) Final (tek maç, tarafsız saha + penaltı)
+    p_fin_l = _win_prob_single_neutral_vec(ratings[fin_l], ratings[fin_r], draw_param=draw_param)
+    champ = np.where(rng.random(n_sims) < p_fin_l, fin_l, fin_r)
+    np.add.at(ch_cnt, champ, 1.0)
+
+    scale = 100.0 / n_sims
+    return {
+        "r16": r16_cnt * scale,
+        "qf": qf_cnt * scale,
+        "sf": sf_cnt * scale,
+        "final": fin_cnt * scale,
+        "champ": ch_cnt * scale,
+    }
 
 
 def simulate_season(
@@ -610,6 +809,22 @@ def simulate_season(
         rank_counts[:, r - 1] = (ranks == r).sum(axis=0)
     rank_probs_pct = (rank_counts / n_sims) * 100.0
 
+    # UEFA 2024/25+ güncel formatında eleme ağacını da simüle et
+    uefa_ko_probs: dict[str, np.ndarray] = {}
+    if rule.is_knockout_league_phase and n_teams >= 24:
+        ratings_arr = np.array(
+            [float(rating_lookup.get(t, default_rating)) for t in teams],
+            dtype=np.float64,
+        )
+        uefa_ko_probs = _simulate_uefa_knockout(
+            order=order,
+            ratings=ratings_arr,
+            n_teams=n_teams,
+            rng=rng,
+            home_advantage=home_advantage,
+            draw_param=draw_param,
+        )
+
     # Özet tablo satırları
     mean_pts = pts.mean(axis=0)
     p10_pts = np.percentile(pts, 10, axis=0)
@@ -637,14 +852,31 @@ def simulate_season(
             prob = float(rank_probs_pct[i, s - 1 : e].sum())
             row_data[f"% {th.label}"] = round(prob, 1)
 
-        # Ayrık bölge sütunları (grafikler için gizli ön ek yerine ayrı bir DataFrame döndürmeye gerek kalmasın diye meta/ayrı kullanım)
+        # UEFA eleme turları ihtimalleri (%)
+        if uefa_ko_probs:
+            row_data["% Son 16"] = round(float(uefa_ko_probs["r16"][i]), 1)
+            row_data["% Çeyrek Final"] = round(float(uefa_ko_probs["qf"][i]), 1)
+            row_data["% Yarı Final"] = round(float(uefa_ko_probs["sf"][i]), 1)
+            row_data["% Final"] = round(float(uefa_ko_probs["final"][i]), 1)
+            row_data["% Şampiyon"] = round(float(uefa_ko_probs["champ"][i]), 1)
+
         summary_rows.append(row_data)
 
-    summary_df = (
-        pd.DataFrame(summary_rows)
-        .sort_values(["Bekl. Sıra", "Ort. Puan", "AV"], ascending=[True, False, False])
-        .reset_index(drop=True)
-    )
+    if uefa_ko_probs:
+        summary_df = (
+            pd.DataFrame(summary_rows)
+            .sort_values(
+                ["% Şampiyon", "% Final", "% Yarı Final", "% Çeyrek Final", "Bekl. Sıra"],
+                ascending=[False, False, False, False, True],
+            )
+            .reset_index(drop=True)
+        )
+    else:
+        summary_df = (
+            pd.DataFrame(summary_rows)
+            .sort_values(["Bekl. Sıra", "Ort. Puan", "AV"], ascending=[True, False, False])
+            .reset_index(drop=True)
+        )
     summary_df.insert(0, "Sıra", range(1, len(summary_df) + 1))
 
     # Takım × Sıra olasılık matrisi (beklenen sıraya göre dizili)
@@ -675,5 +907,6 @@ def simulate_season(
         "rule": rule,
         "warnings": warnings,
         "zone_probs_df": zone_probs_df,
+        "has_uefa_ko": bool(uefa_ko_probs),
     }
     return summary_df, rank_probs_df, meta

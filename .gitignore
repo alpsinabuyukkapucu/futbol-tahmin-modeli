@@ -11,6 +11,7 @@ env/
 
 # Veritabanı ve indirilen ham veriler
 data/raw/
+data/logos/
 data/*.db
 data/*.db-*
 data/*.sqlite

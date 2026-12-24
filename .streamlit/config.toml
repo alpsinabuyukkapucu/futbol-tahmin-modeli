@@ -1,0 +1,38 @@
+# Futbol Tahmin Modeli — Maç Gecesi Neon (Streamlit 1.68 Tema Yapılandırması)
+
+[theme]
+base = "dark"
+primaryColor = "#22C55E"
+backgroundColor = "#07090F"
+secondaryBackgroundColor = "#10141F"
+textColor = "#F8FAFC"
+linkColor = "#4ADE80"
+borderColor = "#1F2937"
+dataframeBorderColor = "#1F2937"
+dataframeHeaderBackgroundColor = "#0C101A"
+dataframeHeaderTextColor = "#CBD5E1"
+codeBackgroundColor = "#0C101A"
+codeTextColor = "#4ADE80"
+font = "sans-serif"
+baseRadius = "0.65rem"
+buttonRadius = "0.55rem"
+showWidgetBorder = true
+showSidebarBorder = true
+chartCategoricalColors = [
+    "#22C55E",
+    "#38BDF8",
+    "#FACC15",
+    "#F43F5E",
+    "#A78BFA",
+    "#2DD4BF",
+    "#FB923C",
+    "#60A5FA",
+]
+
+[theme.sidebar]
+backgroundColor = "#0A0D16"
+secondaryBackgroundColor = "#121826"
+borderColor = "#1F2937"
+
+[browser]
+gatherUsageStats = false

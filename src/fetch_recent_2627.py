@@ -9,10 +9,14 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+import sys
 from typing import Optional
 
 import pandas as pd
 import requests
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.config import DOMESTIC_LEAGUE_CODES, RAW_DIR
 from src.database import get_connection, get_db_summary, init_db, upsert_matches
@@ -206,7 +210,9 @@ def _load_domestic_teams_and_max_dates() -> tuple[dict[str, list[str]], dict[str
             all_global_map[strip_tokens(tm)] = tm
 
         drows = conn.execute(
-            f"SELECT league_code, MAX(match_date) FROM matches WHERE league_code IN ({placeholders}) GROUP BY league_code",
+            f"SELECT league_code, MAX(match_date) FROM matches "
+            f"WHERE league_code IN ({placeholders}) AND source != 'open-matchday/2627' "
+            f"GROUP BY league_code",
             list(DOMESTIC_LEAGUE_CODES),
         ).fetchall()
         for lg, md in drows:
@@ -300,22 +306,26 @@ def _download_csv(folder: str, dest: Path) -> Optional[pd.DataFrame]:
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     init_db()
-    with get_connection() as conn:
-        conn.execute("DELETE FROM matches WHERE source = 'open-matchday/2627'")
-        conn.commit()
     domestic_teams, global_dom_map, max_dates = _load_domestic_teams_and_max_dates()
     intl_map = _load_intl_team_map()
 
     print("2026/27 güncel maç sonuçları indiriliyor (oladeeayo/open-matchday)...\n", flush=True)
     total_added = 0
+    any_downloaded = False
 
     # 1) Yerel ligler
     for folder, lg_code, ctry in OM_LEAGUE_MAP:
         df = _download_csv(folder, RAW_DIR / "open_matchday" / f"{lg_code}_2627.csv")
         if df is None or df.empty:
-            print(f"  {lg_code:4s} | veri alınamadı")
+            print(f"  {lg_code:4s} | veri alınamadı (mevcut kayıtlar korundu)")
             continue
+        any_downloaded = True
 
         cutoff = max_dates.get(lg_code, "2010-01-01")
         # xgabora Ağustos 2026 sonunda bittiği için o tarihten sonraki maçları al (tekrar önle)
@@ -358,10 +368,16 @@ def main() -> None:
                     "source": "open-matchday/2627",
                 }
             )
+        with get_connection() as conn:
+            conn.execute(
+                "DELETE FROM matches WHERE source = 'open-matchday/2627' AND league_code = ?",
+                (lg_code,),
+            )
+            conn.commit()
         added = upsert_matches(records)
         total_added += added
         latest = max((r["match_date"] for r in records), default="-")
-        print(f"  {lg_code:4s} | +{added:4d} yeni maç (eski son: {cutoff} -> yeni son: {latest})", flush=True)
+        print(f"  {lg_code:4s} | {added:4d} güncel maç (taban son: {cutoff} -> yeni son: {latest})", flush=True)
 
     # 2) UEFA Avrupa Kupaları 2026/27
     print("\nUEFA 2026/27 güncel Avrupa kupası maçları ekleniyor...", flush=True)
@@ -370,8 +386,9 @@ def main() -> None:
     for folder, comp_code in OM_UEFA_MAP:
         df = _download_csv(folder, RAW_DIR / "open_matchday" / f"{comp_code}_2627.csv")
         if df is None or df.empty:
-            print(f"  {comp_code:4s} | veri alınamadı")
+            print(f"  {comp_code:4s} | veri alınamadı (mevcut kayıtlar korundu)")
             continue
+        any_downloaded = True
         records = []
         for row in df.to_dict(orient="records"):
             d_str = str(row.get("date", "")).strip()[:10]
@@ -411,10 +428,19 @@ def main() -> None:
                     "source": "open-matchday/2627",
                 }
             )
+        with get_connection() as conn:
+            conn.execute(
+                "DELETE FROM matches WHERE source = 'open-matchday/2627' AND league_code = ?",
+                (comp_code,),
+            )
+            conn.commit()
         added = upsert_matches(records)
         total_added += added
         latest = max((r["match_date"] for r in records), default="-")
-        print(f"  {comp_code:4s} | +{added:4d} yeni maç (son: {latest})", flush=True)
+        print(f"  {comp_code:4s} | {added:4d} güncel maç (son: {latest})", flush=True)
+
+    if not any_downloaded:
+        raise SystemExit("Hata: Ağ bağlantısı kurulamadığı için hiçbir güncel maç indirilemedi.")
 
     print(f"\nToplam eklenen 2026/27 güncel maç: {total_added:,}\n", flush=True)
     print("--- Güncel Veritabanı Özeti ---")
